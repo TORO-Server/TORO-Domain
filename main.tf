@@ -169,8 +169,8 @@ resource "cloudflare_dns_record" "assets_aaaa" {
   name    = "assets"
   content = var.marumasa_ipv6
   type    = "AAAA"
-  proxied = false
-  ttl     = 300
+  proxied = true
+  ttl     = 1
 }
 
 resource "cloudflare_dns_record" "assets_a" {
@@ -178,8 +178,8 @@ resource "cloudflare_dns_record" "assets_a" {
   name    = "assets"
   content = var.marumasa_ip
   type    = "A"
-  proxied = false
-  ttl     = 300
+  proxied = true
+  ttl     = 1
 }
 
 resource "cloudflare_dns_record" "sound_cname" {
@@ -234,8 +234,8 @@ resource "cloudflare_dns_record" "mcp_aaaa" {
   name    = "mcp"
   content = var.marumasa_ipv6
   type    = "AAAA"
-  proxied = false
-  ttl     = 300
+  proxied = true
+  ttl     = 1
 }
 
 resource "cloudflare_dns_record" "mcp_a" {
@@ -243,8 +243,8 @@ resource "cloudflare_dns_record" "mcp_a" {
   name    = "mcp"
   content = var.marumasa_ip
   type    = "A"
-  proxied = false
-  ttl     = 300
+  proxied = true
+  ttl     = 1
 }
 
 # REST API (認証サービス。DNS のみの AAAA で自前のサーバーへ直接)
