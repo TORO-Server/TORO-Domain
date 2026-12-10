@@ -1,11 +1,22 @@
 name: "Terraform Apply"
 
-# 認証情報を持つのは main で動くこのジョブだけ。
-# 必須レビュアーと secrets の置き場所は、GitHub の Environment (production) で設定する
+# 構成: plan ジョブ (差分の作成と保存) と apply ジョブ (同一実行の plan 成果物のみ適用) に分離。
+# - push (main): plan ジョブのみ実行。差分はジョブサマリと成果物 (plan-text) で確認できる。apply は走らない。
+# - workflow_dispatch (main): inputs.expected_plan_sha256 が空なら plan のみ。
+#   検証主体が差分確認後、サマリ記載の SHA-256 を入力して再実行した場合のみ apply ジョブが走る。
+#   apply は同一実行の plan ファイルに対してのみ行い、差分ハッシュが一致しなければ失敗する (再 plan での apply はしない)。
+# - production 環境に必須レビュアーが設定されれば、apply ジョブはその承認でも停止する。
+# plan ファイルには sensitive 変数の値が含まれるため、成果物へは暗号化して保存する (リポジトリは public)。
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      expected_plan_sha256:
+        description: "apply する plan 差分 (terraform show 出力) の SHA-256。空なら plan のみ"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -14,17 +25,18 @@ concurrency:
   group: terraform-production
   cancel-in-progress: false
 
+env:
+  TF_CLI_ARGS: "-no-color"
+  TF_INPUT: "false"
+  TF_IN_AUTOMATION: "true"
+
 jobs:
-  apply:
-    name: "Terraform Apply"
+  plan:
+    name: "Terraform Plan"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production
-    env:
-      TF_CLI_ARGS: "-no-color"
-      TF_INPUT: "false"
-      TF_IN_AUTOMATION: "true"
-
+    outputs:
+      plan_sha256: ${{ steps.show.outputs.plan_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +54,6 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-
       - run: terraform plan -out=tfplan
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -54,6 +65,88 @@ jobs:
           TF_VAR_gh_pages_challenge_content: ${{ secrets.GH_PAGES_CHALLENGE_CONTENT }}
           TF_VAR_gsc_site_verification_txt: ${{ secrets.GSC_SITE_VERIFICATION_TXT }}
 
+      # 差分のテキスト出力 (sensitive 値は伏せられる)。ジョブサマリと成果物に残す
+      - id: show
+        run: |
+          terraform show tfplan > plan.txt
+          h=$(sha256sum plan.txt | cut -d' ' -f1)
+          echo "plan_sha256=${h}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Terraform plan"
+            echo
+            echo "plan.txt SHA-256: \`${h}\`"
+            echo
+            echo '```'
+            cat plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # plan ファイルには sensitive 変数の値が入るため、暗号化してから保存する (public リポジトリ)
+      - name: Encrypt plan file
+        env:
+          PLAN_KEY: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in tfplan -out tfplan.enc -pass env:PLAN_KEY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-text
+          path: plan.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-file
+          path: tfplan.enc
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    name: "Terraform Apply"
+    needs: plan
+    # push では実行しない。検証主体が差分確認後に expected_plan_sha256 を指定した dispatch のみ
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.expected_plan_sha256 != ''
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Verify plan hash matches the approved diff
+        env:
+          EXPECTED: ${{ inputs.expected_plan_sha256 }}
+          ACTUAL: ${{ needs.plan.outputs.plan_sha256 }}
+        run: |
+          if [ "${EXPECTED}" != "${ACTUAL}" ]; then
+            echo "plan hash mismatch: expected=${EXPECTED} actual=${ACTUAL}" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-file
+
+      - name: Decrypt plan file
+        env:
+          PLAN_KEY: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: openssl enc -d -aes-256-cbc -pbkdf2 -in tfplan.enc -out tfplan -pass env:PLAN_KEY
+
+      - run: terraform init -lockfile=readonly -backend-config="endpoints={s3=\"https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com\"}"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # plan ファイルを指定した apply のみ (再 plan はしない)
       - run: terraform apply tfplan
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
