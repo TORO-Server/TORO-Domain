@@ -367,3 +367,10 @@ resource "cloudflare_zone_setting" "websockets" {
   setting_id = "websockets"
   value      = "on"
 }
+
+# 最低 TLS バージョンを 1.2 にする (TLS 1.0 / 1.1 を拒否する)。
+resource "cloudflare_zone_setting" "min_tls_version" {
+  zone_id    = cloudflare_zone.torosaba_net.id
+  setting_id = "min_tls_version"
+  value      = "1.2"
+}
