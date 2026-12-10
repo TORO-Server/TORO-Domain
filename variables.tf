@@ -33,8 +33,3 @@ variable "gsc_site_verification_txt" {
   type        = string
   sensitive   = true
 }
-variable "gnosis_ipv6" {
-  description = "Stable global IPv6 address of the gnosis host"
-  type        = string
-  default     = "240f:e2:4566:1:bc41:b909:60f8:44a9"
-}
