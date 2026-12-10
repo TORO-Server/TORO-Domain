@@ -374,3 +374,56 @@ resource "cloudflare_zone_setting" "min_tls_version" {
   setting_id = "min_tls_version"
   value      = "1.2"
 }
+
+# S3 file exchange endpoint (SeaweedFS on gnosis), published under this zone
+# because the marumasa.dev zone rules block the Muse VM egress addresses.
+# Proxied AAAA to gnosis; the origin ruleset below rewrites the origin port
+# to the SeaweedFS HTTPS listener, and the config ruleset relaxes SSL for
+# this host only because the origin presents the voice.marumasa.dev
+# certificate.
+resource "cloudflare_dns_record" "xfer_aaaa" {
+  zone_id = cloudflare_zone.torosaba_net.id
+  name    = "xfer"
+  content = var.gnosis_ipv6
+  type    = "AAAA"
+  proxied = true
+  ttl     = 1
+}
+
+resource "cloudflare_ruleset" "xfer_origin" {
+  zone_id     = cloudflare_zone.torosaba_net.id
+  name        = "S3 file exchange origin"
+  description = "Route proxied xfer.torosaba.net traffic to the SeaweedFS S3 HTTPS port on gnosis"
+  kind        = "zone"
+  phase       = "http_request_origin"
+
+  rules = [{
+    action      = "route"
+    description = "xfer.torosaba.net origin port 56109"
+    enabled     = true
+    expression  = "(http.host eq \"xfer.torosaba.net\")"
+    action_parameters = {
+      origin = {
+        port = 56109
+      }
+    }
+  }]
+}
+
+resource "cloudflare_ruleset" "xfer_config" {
+  zone_id     = cloudflare_zone.torosaba_net.id
+  name        = "S3 file exchange config"
+  description = "Per-host SSL mode for the S3 file exchange endpoint"
+  kind        = "zone"
+  phase       = "http_config_settings"
+
+  rules = [{
+    action      = "set_config"
+    description = "xfer.torosaba.net ssl full"
+    enabled     = true
+    expression  = "(http.host eq \"xfer.torosaba.net\")"
+    action_parameters = {
+      ssl = "full"
+    }
+  }]
+}
