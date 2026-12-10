@@ -35,6 +35,9 @@ jobs:
     name: "Terraform Plan"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # MARUMASA_IPV6 / GSC_SITE_VERIFICATION_TXT は Environment production にのみ登録されている。
+    # 指定が無いと空で展開され、AAAA 10 件と GSC 検証 TXT の content が null になる plan が生成される。
+    environment: production
     outputs:
       plan_sha256: ${{ steps.show.outputs.plan_sha256 }}
     steps:
@@ -46,6 +49,28 @@ jobs:
         with:
           terraform_version: 1.17.1
           terraform_wrapper: false
+
+      # 構成が参照する TF_VAR (variables.tf の全 6 変数。default なし) が空なら plan 前に失敗させる。
+      # 判定は空かどうかのみ。値は出力しない (失敗時は変数名のみ表示)
+      - name: Require non-empty TF_VAR inputs
+        env:
+          TF_VAR_cloudflare_api_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_cloudflare_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_marumasa_ip: ${{ secrets.MARUMASA_IP }}
+          TF_VAR_marumasa_ipv6: ${{ secrets.MARUMASA_IPV6 }}
+          TF_VAR_gh_pages_challenge_content: ${{ secrets.GH_PAGES_CHALLENGE_CONTENT }}
+          TF_VAR_gsc_site_verification_txt: ${{ secrets.GSC_SITE_VERIFICATION_TXT }}
+        run: |
+          missing=""
+          for name in TF_VAR_cloudflare_api_token TF_VAR_cloudflare_account_id TF_VAR_marumasa_ip TF_VAR_marumasa_ipv6 TF_VAR_gh_pages_challenge_content TF_VAR_gsc_site_verification_txt; do
+            if [ -z "${!name}" ]; then
+              missing="${missing} ${name}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::empty required variable(s):${missing}. Check that the plan job runs with environment: production and the secrets exist." >&2
+            exit 1
+          fi
 
       # ロックファイルは PR で更新する (Dependabot)。ここでは書き換えない
       - run: terraform init -lockfile=readonly -backend-config="endpoints={s3=\"https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com\"}"
