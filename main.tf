@@ -375,3 +375,41 @@ resource "cloudflare_zone_setting" "min_tls_version" {
   value      = "1.2"
 }
 
+
+# オリジンへの接続を Cloudflare 経由に限るため、Cloudflare がオリジンへ接続するときにクライアント証明書を出す
+# (Authenticated Origin Pulls のゾーン全体版。証明書は Cloudflare の共有の origin-pull.cloudflare.net)。
+# オリジン (ServerImage-TORO の Caddy) は、プロキシするホスト (api、assets、auth、mcp、pass-api) でこの証明書を必須にする。
+# 先にこちらを有効にし、そのあとでオリジンの必須化を入れる。戻すときは逆の順にする。
+resource "cloudflare_zone_setting" "tls_client_auth" {
+  zone_id    = cloudflare_zone.torosaba_net.id
+  setting_id = "tls_client_auth"
+  value      = "on"
+}
+
+# 証明書を発行できる認証局を限る (CAA)。このゾーンで使う証明書の発行元は次のとおり。
+# - Let's Encrypt: Caddy (apex、プロキシするホストのオリジン) と GitHub Pages (www、wiki、status、map など)
+# - Sectigo: Caddy が Let's Encrypt に失敗したときに使う ZeroSSL
+# - Google Trust Services、SSL.com: Cloudflare のエッジ証明書 (Universal SSL)。Cloudflare も自動で足す
+locals {
+  caa_issuers = ["letsencrypt.org", "sectigo.com", "pki.goog", "ssl.com"]
+}
+
+resource "cloudflare_dns_record" "caa_issue" {
+  for_each = toset(local.caa_issuers)
+  zone_id  = cloudflare_zone.torosaba_net.id
+  name     = local.zone_name
+  type     = "CAA"
+  ttl      = 1
+  data = {
+    flags = 0
+    tag   = "issue"
+    value = each.value
+  }
+}
+
+# DNSSEC の署名を有効にする。効くのは、レジストラ (お名前.com) に DS レコードを登録してから。
+# DS の値は Cloudflare のダッシュボード (DNS > Settings) か、この resource の ds 属性で確かめる。
+resource "cloudflare_zone_dnssec" "torosaba_net" {
+  zone_id = cloudflare_zone.torosaba_net.id
+  status  = "active"
+}
